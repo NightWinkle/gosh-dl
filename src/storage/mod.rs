@@ -17,6 +17,9 @@ pub use file::FileStorage;
 
 pub(crate) mod meta;
 
+#[cfg(feature = "file-storage")]
+pub use meta::{DownloadMeta, DownloadStateMeta, SegmentMeta, SegmentStateMeta};
+
 use crate::error::Result;
 use crate::types::{DownloadId, DownloadStatus};
 #[cfg(feature = "recursive-http")]

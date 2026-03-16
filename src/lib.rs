@@ -72,6 +72,8 @@ pub use types::{
 #[cfg(feature = "storage")]
 pub use storage::SqliteStorage;
 pub use storage::{MemoryStorage, Segment, SegmentState, Storage};
+#[cfg(feature = "file-storage")]
+pub use storage::{FileStorage, DownloadMeta, DownloadStateMeta, SegmentMeta, SegmentStateMeta};
 
 // Priority queue exports
 pub use priority_queue::{DownloadPriority, PriorityQueue, PriorityQueueStats};
