@@ -9,6 +9,14 @@ pub(crate) mod sqlite;
 #[cfg(feature = "storage")]
 pub use sqlite::SqliteStorage;
 
+#[cfg(feature = "file-storage")]
+pub(crate) mod file;
+
+#[cfg(feature = "file-storage")]
+pub use file::FileStorage;
+
+pub(crate) mod meta;
+
 use crate::error::Result;
 use crate::types::{DownloadId, DownloadStatus};
 #[cfg(feature = "recursive-http")]
