@@ -139,3 +139,7 @@ required-features = ["http"]
 [[example]]
 name = "resumable_download"
 required-features = ["http", "storage"]
+
+[[example]]
+name = "file_storage"
+required-features = ["http", "file-storage"]

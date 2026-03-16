@@ -1,4 +1,6 @@
-use gosh_dl::{FileStorage, Storage, Segment, SegmentState};
+#![cfg(feature = "file-storage")]
+
+use gosh_dl::storage::{FileStorage, Storage, Segment, SegmentState};
 use gosh_dl::{DownloadStatus, DownloadState, DownloadId, DownloadKind, DownloadProgress, DownloadMetadata, DownloadPriority};
 use std::path::PathBuf;
 use tempfile::TempDir;
