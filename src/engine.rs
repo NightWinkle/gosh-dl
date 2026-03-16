@@ -12,6 +12,8 @@ use crate::priority_queue::{DownloadPriority, PriorityQueue};
 use crate::scheduler::{BandwidthLimits, BandwidthScheduler};
 #[cfg(feature = "storage")]
 use crate::storage::SqliteStorage;
+#[cfg(feature = "file-storage")]
+use crate::storage::FileStorage;
 use crate::storage::{Segment, Storage};
 #[cfg(feature = "torrent")]
 use crate::torrent::{MagnetUri, Metainfo, TorrentConfig, TorrentDownloader};
@@ -199,6 +201,20 @@ impl DownloadEngine {
                     tracing::warn!("Failed to initialize database storage: {}. Downloads will not be persisted.", e);
                     None
                 }
+            }
+        } else if let Some(file_dir) = &config.file_storage_dir {
+            #[cfg(feature = "file-storage")]
+            {
+                let file_storage = FileStorage::new(file_dir.clone());
+                file_storage.health_check().await?;
+                Some(Arc::new(file_storage))
+            }
+            #[cfg(not(feature = "file-storage"))]
+            {
+                return Err(EngineError::InvalidInput {
+                    field: "file_storage_dir",
+                    message: "File storage feature not enabled. Enable the 'file-storage' feature.".to_string(),
+                });
             }
         } else {
             None
@@ -2273,14 +2289,13 @@ impl DownloadEngine {
                 None
             };
 
-            (
-                download.handle,
-                save_path,
-                #[cfg(all(feature = "http", feature = "recursive-http"))]
-                download.recursive_group_id,
-                #[cfg(not(all(feature = "http", feature = "recursive-http")))]
-                None,
-            )
+            let handle = download.handle;
+            #[cfg(all(feature = "http", feature = "recursive-http"))]
+            let recursive_group_id = download.recursive_group_id;
+            #[cfg(not(all(feature = "http", feature = "recursive-http")))]
+            let recursive_group_id: Option<uuid::Uuid> = None;
+
+            (handle, save_path, recursive_group_id)
         };
 
         // Cancel the task if running

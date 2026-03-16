@@ -54,6 +54,9 @@ pub struct EngineConfig {
     /// Database path for session persistence
     pub database_path: Option<PathBuf>,
 
+    /// File-based storage directory for metadata persistence (alternative to database_path)
+    pub file_storage_dir: Option<PathBuf>,
+
     /// HTTP configuration
     pub http: HttpConfig,
 
@@ -412,6 +415,7 @@ impl Default for EngineConfig {
             max_peers: 55,
             seed_ratio: 1.0,
             database_path: None,
+            file_storage_dir: None,
             http: HttpConfig::default(),
             torrent: TorrentConfig::default(),
         }
@@ -517,6 +521,12 @@ impl EngineConfig {
         self
     }
 
+    /// Set the file storage directory for metadata persistence
+    pub fn file_storage_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.file_storage_dir = Some(path.into());
+        self
+    }
+
     /// Validate the configuration
     pub fn validate(&self) -> Result<()> {
         // Check download directory
@@ -601,6 +611,7 @@ mod tests {
         assert_eq!(config.max_concurrent_downloads, 10);
         assert_eq!(config.max_connections_per_download, 8);
         assert_eq!(config.global_download_limit, Some(1024 * 1024));
+        assert_eq!(config.file_storage_dir, None);
     }
 
     #[test]
