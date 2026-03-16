@@ -33,6 +33,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_bencode = { version = "0.2", optional = true }
+postcard = { version = "1.0", features = ["alloc"] }
 
 # Crypto
 sha1 = "0.10"
@@ -99,6 +100,7 @@ torrent = [
     "dep:tokio-tungstenite", "dep:base64",
 ]
 storage = ["dep:rusqlite"]
+file-storage = []
 full = ["http", "torrent", "storage"]
 io-uring = []  # Linux high-performance I/O (future)
 
@@ -133,3 +135,7 @@ required-features = ["torrent"]
 [[example]]
 name = "progress_display"
 required-features = ["http"]
+
+[[example]]
+name = "resumable_download"
+required-features = ["http", "storage"]
