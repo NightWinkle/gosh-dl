@@ -21,9 +21,9 @@ pub(crate) mod meta;
 pub use meta::{DownloadMeta, DownloadStateMeta, SegmentMeta, SegmentStateMeta};
 
 use crate::error::Result;
-use crate::types::{DownloadId, DownloadStatus};
 #[cfg(feature = "recursive-http")]
 use crate::types::TrackedRecursiveJob;
+use crate::types::{DownloadId, DownloadStatus};
 use async_trait::async_trait;
 use std::collections::HashMap;
 

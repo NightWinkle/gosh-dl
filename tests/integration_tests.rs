@@ -129,7 +129,10 @@ fn assert_all_progress_invariants(progress_events: &[DownloadProgress]) {
 }
 
 #[cfg(feature = "recursive-http")]
-async fn wait_for_downloads_to_complete(engine: &std::sync::Arc<DownloadEngine>, ids: &[gosh_dl::DownloadId]) {
+async fn wait_for_downloads_to_complete(
+    engine: &std::sync::Arc<DownloadEngine>,
+    ids: &[gosh_dl::DownloadId],
+) {
     timeout(Duration::from_secs(10), async {
         loop {
             let statuses = ids
@@ -421,7 +424,9 @@ async fn test_recursive_download_downloads_nested_files() {
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("Content-Type", "text/html")
-                .set_body_string(r#"<html><body><a href="app.tar.gz">app.tar.gz</a></body></html>"#),
+                .set_body_string(
+                    r#"<html><body><a href="app.tar.gz">app.tar.gz</a></body></html>"#,
+                ),
         )
         .mount(&mock_server)
         .await;
@@ -595,10 +600,10 @@ async fn test_recursive_child_download_rejects_redirect_out_of_scope() {
 
     Mock::given(method("HEAD"))
         .and(path("/pub/file.txt"))
-        .respond_with(
-            ResponseTemplate::new(302)
-                .insert_header("Location", format!("{}/elsewhere/file.txt", mock_server.uri())),
-        )
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            format!("{}/elsewhere/file.txt", mock_server.uri()),
+        ))
         .mount(&mock_server)
         .await;
 
@@ -665,10 +670,10 @@ async fn test_recursive_without_fail_fast_allows_other_children_to_finish() {
 
     Mock::given(method("HEAD"))
         .and(path("/pub/bad.txt"))
-        .respond_with(
-            ResponseTemplate::new(302)
-                .insert_header("Location", format!("{}/elsewhere/bad.txt", mock_server.uri())),
-        )
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            format!("{}/elsewhere/bad.txt", mock_server.uri()),
+        ))
         .mount(&mock_server)
         .await;
 
@@ -767,10 +772,10 @@ async fn test_recursive_fail_fast_stops_other_children() {
 
     Mock::given(method("HEAD"))
         .and(path("/pub/bad.txt"))
-        .respond_with(
-            ResponseTemplate::new(302)
-                .insert_header("Location", format!("{}/elsewhere/bad.txt", mock_server.uri())),
-        )
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            format!("{}/elsewhere/bad.txt", mock_server.uri()),
+        ))
         .mount(&mock_server)
         .await;
 
@@ -828,7 +833,11 @@ async fn test_recursive_fail_fast_stops_other_children() {
         DownloadState::Error { .. }
     ));
     match engine.status(slow_id).expect("slow child status").state {
-        DownloadState::Error { kind, message, retryable } => {
+        DownloadState::Error {
+            kind,
+            message,
+            retryable,
+        } => {
             assert_eq!(kind, "RecursiveFailFast");
             assert!(
                 message.contains(&bad_id.to_string()),
@@ -881,10 +890,10 @@ async fn test_recursive_child_redirect_scope_persists_across_restart() {
 
     Mock::given(method("GET"))
         .and(path("/pub/file.txt"))
-        .respond_with(
-            ResponseTemplate::new(302)
-                .insert_header("Location", format!("{}/elsewhere/file.txt", mock_server.uri())),
-        )
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            format!("{}/elsewhere/file.txt", mock_server.uri()),
+        ))
         .mount(&mock_server)
         .await;
 
@@ -1033,7 +1042,11 @@ async fn test_tracked_recursive_jobs_persist_across_restart() {
     let resumed_engine =
         create_persistent_test_engine(&temp_dir, "tracked-recursive.sqlite", 4).await;
     let jobs = resumed_engine.list_recursive_jobs();
-    assert_eq!(jobs.len(), 1, "one tracked recursive job should be restored");
+    assert_eq!(
+        jobs.len(),
+        1,
+        "one tracked recursive job should be restored"
+    );
 
     let tracked_job = &jobs[0];
     assert_eq!(tracked_job.root_url, root_url);
@@ -1884,6 +1897,77 @@ async fn test_segmented_download_succeeds_with_valid_partial_content() {
         downloaded, content,
         "Segmented download should preserve content"
     );
+
+    let status = engine.status(id).expect("Should have status");
+    assert_eq!(status.state, DownloadState::Completed);
+    assert_progress_invariant(&status.progress);
+
+    engine.shutdown().await.ok();
+}
+
+#[tokio::test]
+async fn test_single_segment_download_starts_without_range_header() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let mock_server = MockServer::start().await;
+
+    let content: Vec<u8> = (0..4096).map(|i| (i % 247) as u8).collect();
+
+    Mock::given(method("HEAD"))
+        .and(path("/single-segment.bin"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Length", content.len().to_string())
+                .insert_header("Accept-Ranges", "bytes"),
+        )
+        .mount(&mock_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/single-segment.bin"))
+        .and(HasHeaderMatcher("range"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&mock_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/single-segment.bin"))
+        .and(MissingHeaderMatcher("range"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Length", content.len().to_string())
+                .set_body_bytes(content.clone()),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let config = EngineConfig {
+        download_dir: temp_dir.path().to_path_buf(),
+        max_connections_per_download: 1,
+        min_segment_size: 1024,
+        ..Default::default()
+    };
+    let engine = DownloadEngine::new(config)
+        .await
+        .expect("Failed to create engine");
+    let mut events = engine.subscribe();
+
+    let url = format!("{}/single-segment.bin", mock_server.uri());
+    let id = engine
+        .add_http(&url, DownloadOptions::default())
+        .await
+        .expect("Failed to add download");
+
+    let (completed, failed, progress_events) = wait_for_terminal(&mut events, id, 10).await;
+
+    assert!(completed, "Single-segment download should complete");
+    assert!(failed.is_none(), "Single-segment download should not fail");
+    assert_all_progress_invariants(&progress_events);
+
+    let downloaded_file = temp_dir.path().join("single-segment.bin");
+    let downloaded = tokio::fs::read(&downloaded_file)
+        .await
+        .expect("Failed to read downloaded file");
+    assert_eq!(downloaded, content);
 
     let status = engine.status(id).expect("Should have status");
     assert_eq!(status.state, DownloadState::Completed);
@@ -2931,7 +3015,11 @@ async fn test_retry_exhaustion_reports_retryable_failure() {
 
     assert!(!completed, "Should not complete when server returns 500");
     let (error_msg, retryable) = failed.expect("Should receive Failed event");
-    assert!(retryable, "500 errors should be retryable, got: {}", error_msg);
+    assert!(
+        retryable,
+        "500 errors should be retryable, got: {}",
+        error_msg
+    );
 
     // Verify the engine status also reflects retryable
     let status = engine.status(id).expect("Should have status");
@@ -3110,7 +3198,10 @@ async fn test_etag_change_between_resume_attempts_restarts_from_zero() {
 
     let (completed, _failed, progress_events) = wait_for_terminal(&mut events, id, 15).await;
 
-    assert!(completed, "Should complete with new content after ETag change");
+    assert!(
+        completed,
+        "Should complete with new content after ETag change"
+    );
     assert_all_progress_invariants(&progress_events);
 
     // Verify file has NEW content, not a mix
@@ -3118,7 +3209,96 @@ async fn test_etag_change_between_resume_attempts_restarts_from_zero() {
     let downloaded = tokio::fs::read(&downloaded_file)
         .await
         .expect("Failed to read downloaded file");
-    assert_eq!(downloaded, new_content, "File should contain new content, not old");
+    assert_eq!(
+        downloaded, new_content,
+        "File should contain new content, not old"
+    );
+
+    engine.shutdown().await.ok();
+}
+
+#[tokio::test]
+async fn test_resume_retries_without_if_range_before_restarting() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let mock_server = MockServer::start().await;
+
+    let content: Vec<u8> = (0..4096).map(|i| (i % 239) as u8).collect();
+    let resume_from = 1024usize;
+
+    let part_path = temp_dir.path().join("retry-without-if-range.bin.part");
+    tokio::fs::write(&part_path, &content[..resume_from])
+        .await
+        .expect("Failed to seed partial file");
+
+    Mock::given(method("HEAD"))
+        .and(path("/retry-without-if-range.bin"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Length", content.len().to_string())
+                .insert_header("Accept-Ranges", "bytes")
+                .insert_header("ETag", "\"stable-etag\""),
+        )
+        .mount(&mock_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/retry-without-if-range.bin"))
+        .and(HasHeaderMatcher("range"))
+        .and(header("if-range", "\"stable-etag\""))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Length", content.len().to_string())
+                .insert_header("ETag", "\"stable-etag\"")
+                .set_body_bytes(content.clone()),
+        )
+        .mount(&mock_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/retry-without-if-range.bin"))
+        .and(HasHeaderMatcher("range"))
+        .and(MissingHeaderMatcher("if-range"))
+        .respond_with(
+            ResponseTemplate::new(206)
+                .insert_header("Content-Length", (content.len() - resume_from).to_string())
+                .insert_header(
+                    "Content-Range",
+                    format!(
+                        "bytes {}-{}/{}",
+                        resume_from,
+                        content.len() - 1,
+                        content.len()
+                    ),
+                )
+                .insert_header("ETag", "\"stable-etag\"")
+                .set_body_bytes(content[resume_from..].to_vec()),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let engine = create_test_engine(&temp_dir).await;
+    let mut events = engine.subscribe();
+
+    let url = format!("{}/retry-without-if-range.bin", mock_server.uri());
+    let id = engine
+        .add_http(&url, DownloadOptions::default())
+        .await
+        .expect("Failed to add download");
+
+    let (completed, failed, progress_events) = wait_for_terminal(&mut events, id, 15).await;
+
+    assert!(
+        completed,
+        "Resume should succeed after retrying without If-Range"
+    );
+    assert!(failed.is_none(), "Resume should not fail");
+    assert_all_progress_invariants(&progress_events);
+
+    let downloaded_file = temp_dir.path().join("retry-without-if-range.bin");
+    let downloaded = tokio::fs::read(&downloaded_file)
+        .await
+        .expect("Failed to read downloaded file");
+    assert_eq!(downloaded, content);
 
     engine.shutdown().await.ok();
 }

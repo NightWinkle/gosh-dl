@@ -10,10 +10,10 @@ use crate::error::{EngineError, Result};
 use crate::http::{HttpDownloader, SegmentedDownload};
 use crate::priority_queue::{DownloadPriority, PriorityQueue};
 use crate::scheduler::{BandwidthLimits, BandwidthScheduler};
-#[cfg(feature = "storage")]
-use crate::storage::SqliteStorage;
 #[cfg(feature = "file-storage")]
 use crate::storage::FileStorage;
+#[cfg(feature = "storage")]
+use crate::storage::SqliteStorage;
 use crate::storage::{Segment, Storage};
 #[cfg(feature = "torrent")]
 use crate::torrent::{MagnetUri, Metainfo, TorrentConfig, TorrentDownloader};
@@ -25,9 +25,13 @@ use crate::types::{DownloadKind, DownloadMetadata, DownloadProgress};
 #[cfg(feature = "torrent")]
 use crate::types::{TorrentFile, TorrentStatusInfo};
 
+#[cfg(all(feature = "http", feature = "recursive-http"))]
+use crate::http::crawl;
 #[cfg(any(feature = "http", feature = "torrent"))]
 use chrono::Utc;
 use parking_lot::RwLock;
+#[cfg(all(feature = "http", feature = "recursive-http"))]
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[cfg(all(feature = "http", feature = "recursive-http"))]
 use std::collections::HashSet;
@@ -37,10 +41,6 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 #[cfg(feature = "http")]
 use url::Url;
-#[cfg(all(feature = "http", feature = "recursive-http"))]
-use crate::http::crawl;
-#[cfg(all(feature = "http", feature = "recursive-http"))]
-use serde::{Deserialize, Serialize};
 #[cfg(all(feature = "http", feature = "recursive-http"))]
 use uuid::Uuid;
 
@@ -173,8 +173,7 @@ impl DownloadEngine {
         // Create event channel
         let (event_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         #[cfg(all(feature = "http", feature = "recursive-http"))]
-        let (recursive_job_event_tx, _) =
-            broadcast::channel(RECURSIVE_EVENT_CHANNEL_CAPACITY);
+        let (recursive_job_event_tx, _) = broadcast::channel(RECURSIVE_EVENT_CHANNEL_CAPACITY);
 
         // Create HTTP downloader
         #[cfg(feature = "http")]
@@ -202,10 +201,10 @@ impl DownloadEngine {
                     None
                 }
             }
-        } else if let Some(file_dir) = &config.file_storage_dir {
+        } else if config.file_storage_dir.is_some() {
             #[cfg(feature = "file-storage")]
             {
-                let file_storage = FileStorage::new(file_dir.clone());
+                let file_storage = FileStorage::new();
                 file_storage.health_check().await?;
                 Some(Arc::new(file_storage))
             }
@@ -213,7 +212,8 @@ impl DownloadEngine {
             {
                 return Err(EngineError::InvalidInput {
                     field: "file_storage_dir",
-                    message: "File storage feature not enabled. Enable the 'file-storage' feature.".to_string(),
+                    message: "File storage feature not enabled. Enable the 'file-storage' feature."
+                        .to_string(),
                 });
             }
         } else {
@@ -550,10 +550,10 @@ impl DownloadEngine {
         &self,
         url: &str,
         options: DownloadOptions,
-        #[cfg(all(feature = "http", feature = "recursive-http"))]
-        redirect_scope: Option<crawl::RedirectScope>,
-        #[cfg(all(feature = "http", feature = "recursive-http"))]
-        recursive_group_id: Option<Uuid>,
+        #[cfg(all(feature = "http", feature = "recursive-http"))] redirect_scope: Option<
+            crawl::RedirectScope,
+        >,
+        #[cfg(all(feature = "http", feature = "recursive-http"))] recursive_group_id: Option<Uuid>,
     ) -> Result<DownloadId> {
         // Validate URL
         let parsed_url = Url::parse(url)
@@ -789,11 +789,7 @@ impl DownloadEngine {
 
         if let Some(ref storage) = self.storage {
             if let Err(e) = storage.save_recursive_job(&tracked_job).await {
-                tracing::warn!(
-                    "Failed to persist recursive job {}: {}",
-                    tracked_job.id,
-                    e
-                );
+                tracing::warn!("Failed to persist recursive job {}: {}", tracked_job.id, e);
             }
         }
 
@@ -849,9 +845,7 @@ impl DownloadEngine {
 
     /// Subscribe to recursive parent job events.
     #[cfg(all(feature = "http", feature = "recursive-http"))]
-    pub fn subscribe_recursive_jobs(
-        &self,
-    ) -> broadcast::Receiver<crate::types::RecursiveJobEvent> {
+    pub fn subscribe_recursive_jobs(&self) -> broadcast::Receiver<crate::types::RecursiveJobEvent> {
         self.recursive_job_event_tx.subscribe()
     }
 
@@ -1012,7 +1006,10 @@ impl DownloadEngine {
                     recursive_group_id,
                     fail_fast: recursive_group_id
                         .and_then(|group_id| {
-                            self.recursive_groups.read().get(&group_id).map(|g| g.fail_fast)
+                            self.recursive_groups
+                                .read()
+                                .get(&group_id)
+                                .map(|g| g.fail_fast)
                         })
                         .unwrap_or(false),
                 }),
@@ -1109,9 +1106,7 @@ impl DownloadEngine {
 
                 if !matches!(
                     download.status.state,
-                    DownloadState::Queued
-                        | DownloadState::Connecting
-                        | DownloadState::Downloading
+                    DownloadState::Queued | DownloadState::Connecting | DownloadState::Downloading
                 ) {
                     continue;
                 }
@@ -1925,6 +1920,17 @@ impl DownloadEngine {
                             }
                         }
 
+                        // Clean up metadata file for completed downloads
+                        if let Some(ref storage) = engine.storage {
+                            if let Err(e) = storage.delete_download(id).await {
+                                tracing::debug!(
+                                    "Failed to clean up metadata for completed download {}: {}",
+                                    id,
+                                    e
+                                );
+                            }
+                        }
+
                         let _ = engine.event_tx.send(DownloadEvent::Completed { id });
                     }
 
@@ -2167,20 +2173,28 @@ impl DownloadEngine {
                     let mut saved_segments = if let Some(ref storage) = self.storage {
                         match storage.load_segments(id).await {
                             Ok(segments) if !segments.is_empty() => {
-                                tracing::debug!(
-                                    "Loaded {} saved segments for download {}",
+                                tracing::info!(
+                                    "Loaded {} saved segments for download {}: {:?}",
                                     segments.len(),
-                                    id
+                                    id,
+                                    segments
+                                        .iter()
+                                        .map(|s| (s.index, s.start, s.end, s.downloaded))
+                                        .collect::<Vec<_>>()
                                 );
                                 Some(segments)
                             }
-                            Ok(_) => None,
+                            Ok(_) => {
+                                tracing::info!("No saved segments for download {}", id);
+                                None
+                            }
                             Err(e) => {
-                                tracing::debug!("Failed to load segments for {}: {}", id, e);
+                                tracing::warn!("Failed to load segments for {}: {}", id, e);
                                 None
                             }
                         }
                     } else {
+                        tracing::info!("No storage configured for download {}", id);
                         None
                     };
 
@@ -2262,6 +2276,86 @@ impl DownloadEngine {
 
             let _ = self.event_tx.send(DownloadEvent::Resumed { id });
         }
+
+        Ok(())
+    }
+
+    /// Start a queued download
+    ///
+    /// This is used to start downloads that were restored from storage in Queued state.
+    /// For paused downloads, use `resume()` instead.
+    #[cfg(feature = "http")]
+    pub async fn start(&self, id: DownloadId) -> Result<()> {
+        // Get download info
+        let (url, options) = {
+            let downloads = self.downloads.read();
+            let download = downloads
+                .get(&id)
+                .ok_or_else(|| EngineError::NotFound(id.to_string()))?;
+
+            // Check if can be started
+            if !matches!(download.status.state, DownloadState::Queued) {
+                return Err(EngineError::InvalidState {
+                    action: "start",
+                    current_state: format!("{:?}", download.status.state),
+                });
+            }
+
+            let options = DownloadOptions {
+                save_dir: Some(download.status.metadata.save_dir.clone()),
+                filename: download.status.metadata.filename.clone(),
+                user_agent: download.status.metadata.user_agent.clone(),
+                referer: download.status.metadata.referer.clone(),
+                headers: download.status.metadata.headers.clone(),
+                cookies: if download.status.metadata.cookies.is_empty() {
+                    None
+                } else {
+                    Some(download.status.metadata.cookies.clone())
+                },
+                ..Default::default()
+            };
+
+            let url =
+                download.status.metadata.url.clone().ok_or_else(|| {
+                    EngineError::Internal("HTTP download missing URL".to_string())
+                })?;
+
+            (url, options)
+        };
+
+        // Load saved segments from storage if available
+        let saved_segments = if let Some(ref storage) = self.storage {
+            match storage.load_segments(id).await {
+                Ok(segments) if !segments.is_empty() => {
+                    tracing::info!(
+                        "Loaded {} saved segments for download {}: {:?}",
+                        segments.len(),
+                        id,
+                        segments
+                            .iter()
+                            .map(|s| (s.index, s.start, s.end, s.downloaded))
+                            .collect::<Vec<_>>()
+                    );
+                    Some(segments)
+                }
+                Ok(_) => {
+                    tracing::info!("No saved segments for download {}", id);
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!("Failed to load segments for {}: {}", id, e);
+                    None
+                }
+            }
+        } else {
+            tracing::info!("No storage configured for download {}", id);
+            None
+        };
+
+        self.start_download(id, url, options, saved_segments)
+            .await?;
+
+        let _ = self.event_tx.send(DownloadEvent::Started { id });
 
         Ok(())
     }
@@ -2510,6 +2604,10 @@ impl DownloadEngine {
         // Signal shutdown
         self.shutdown.cancel();
 
+        // Snapshot active download state before handles are removed so segment
+        // progress is not lost during shutdown.
+        self.persist_active_downloads().await?;
+
         // Cancel all active downloads
         let handles: Vec<_> = {
             let mut downloads = self.downloads.write();
@@ -2614,8 +2712,14 @@ mod tests {
             .await
             .expect_err("invalid child URL should fail recursive enqueue");
 
-        assert!(matches!(err, EngineError::InvalidInput { field: "url", .. }));
-        assert!(engine.list().is_empty(), "partial child downloads should be rolled back");
+        assert!(matches!(
+            err,
+            EngineError::InvalidInput { field: "url", .. }
+        ));
+        assert!(
+            engine.list().is_empty(),
+            "partial child downloads should be rolled back"
+        );
         assert!(
             engine.list_recursive_jobs().is_empty(),
             "tracked parent jobs should not be created on enqueue failure"

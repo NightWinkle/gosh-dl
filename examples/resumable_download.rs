@@ -119,7 +119,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .eta_seconds
                     .map_or_else(|| "--".to_string(), |s| format!("{}s", s));
 
-                print!("\r📥 {} | {:12} | {} | {}/s | ETA {} ",
+                print!(
+                    "\r📥 {} | {:12} | {} | {}/s | ETA {} ",
                     &status.id.to_string()[..8],
                     format!("{:?}", status.state),
                     pct,
@@ -145,26 +146,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let event_handle = tokio::spawn(async move {
         loop {
             match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
-                Ok(Ok(event)) => {
-                    match &event {
-                        gosh_dl::DownloadEvent::Completed { .. } => {
-                            println!("✅ Download completed successfully!");
+                Ok(Ok(event)) => match &event {
+                    gosh_dl::DownloadEvent::Completed { .. } => {
+                        println!("✅ Download completed successfully!");
+                        break;
+                    }
+                    gosh_dl::DownloadEvent::Failed {
+                        error, retryable, ..
+                    } => {
+                        if *retryable {
+                            println!("⚠️  Download failed (retryable): {}", error);
+                        } else {
+                            println!("❌ Download failed: {}", error);
                             break;
                         }
-                        gosh_dl::DownloadEvent::Failed { error, retryable, .. } => {
-                            if *retryable {
-                                println!("⚠️  Download failed (retryable): {}", error);
-                            } else {
-                                println!("❌ Download failed: {}", error);
-                                break;
-                            }
-                        }
-                        gosh_dl::DownloadEvent::Resumed { .. } => {
-                            println!("🔄 Download resumed from saved state");
-                        }
-                        _ => {}
                     }
-                }
+                    gosh_dl::DownloadEvent::Resumed { .. } => {
+                        println!("🔄 Download resumed from saved state");
+                    }
+                    _ => {}
+                },
                 Ok(Err(_)) => break,
                 Err(_) => continue,
             }
@@ -184,7 +185,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("✅ Download complete!");
                 println!(
                     "📁 File saved to: {}",
-                    download_dir.join(status.metadata.filename.unwrap_or_default()).display()
+                    download_dir
+                        .join(status.metadata.filename.unwrap_or_default())
+                        .display()
                 );
             }
             DownloadState::Error { kind, message, .. } => {
@@ -194,7 +197,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ => {
                 println!("⏸️  Download state: {:?}", status.state);
-                println!("   Progress: {} bytes downloaded", status.progress.completed_size);
+                println!(
+                    "   Progress: {} bytes downloaded",
+                    status.progress.completed_size
+                );
                 println!();
                 println!("💡 Run the same command again to resume!");
             }

@@ -240,8 +240,7 @@ impl SegmentedDownload {
         headers: &[(String, String)],
         max_connections: usize,
         retry_policy: &RetryPolicy,
-        #[cfg(feature = "recursive-http")]
-        redirect_scope: Option<super::crawl::RedirectScope>,
+        #[cfg(feature = "recursive-http")] redirect_scope: Option<super::crawl::RedirectScope>,
         cancel_token: CancellationToken,
         progress_callback: F,
     ) -> Result<()>
@@ -320,6 +319,7 @@ impl SegmentedDownload {
                 let mut last_speed_update = Instant::now();
                 let mut bytes_for_speed: u64 = 0;
                 let mut attempt = 0u32;
+                let mut allow_if_range = etag.is_some() || last_modified.is_some();
 
                 // Check if already complete before entering retry loop
                 if start + segment_bytes > end {
@@ -339,14 +339,30 @@ impl SegmentedDownload {
                         break 'retry Ok(());
                     }
 
-                    // Build request with Range header
+                    let is_initial_full_file_request =
+                        segment_bytes == 0 && start == 0 && expected_segment_size == total_size;
+
+                    // Build request. A fresh single-segment download should use a plain GET:
+                    // some servers return 200 OK for `Range: bytes=0-end`, which is valid for
+                    // a full-file fetch but looks like a broken ranged resume to our validator.
                     let mut request = client.get(&url);
                     request = request.header("User-Agent", &user_agent);
-                    request = request.header("Range", format!("bytes={}-{}", resume_start, end));
+                    let sent_range_request = !is_initial_full_file_request;
+                    let sent_if_range = sent_range_request && allow_if_range;
+                    if sent_range_request {
+                        request =
+                            request.header("Range", format!("bytes={}-{}", resume_start, end));
 
-                    // Add ETag for validation if available
-                    if let Some(if_range_val) = etag.as_deref().or(last_modified.as_deref()) {
-                        request = request.header("If-Range", if_range_val);
+                        // Add ETag for validation if available when issuing a ranged request.
+                        let if_range_val = if sent_if_range {
+                            etag.as_deref().or(last_modified.as_deref())
+                        } else {
+                            None
+                        };
+                        if let Some(val) = if_range_val {
+                            request = request.header("If-Range", val);
+                            tracing::debug!("Segment {}: Sending If-Range: {}", segment_idx, val);
+                        }
                     }
 
                     // Add custom headers
@@ -385,6 +401,16 @@ impl SegmentedDownload {
                     }
 
                     let status = response.status();
+                    tracing::debug!(
+                        "Segment {}: Response status: {}, headers: etag={:?}, last-modified={:?}",
+                        segment_idx,
+                        status,
+                        response.headers().get("etag").and_then(|v| v.to_str().ok()),
+                        response
+                            .headers()
+                            .get("last-modified")
+                            .and_then(|v| v.to_str().ok())
+                    );
 
                     // Handle 416 Range Not Satisfiable — not retryable
                     if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
@@ -428,16 +454,9 @@ impl SegmentedDownload {
                         ));
                     }
 
-                    if let Err(e) = validate_ranged_response(
-                        resume_start,
-                        Some(end),
-                        status,
-                        response
-                            .headers()
-                            .get("content-range")
-                            .and_then(|v| v.to_str().ok()),
-                        RangedResponseContext {
-                            sent_if_range: etag.is_some() || last_modified.is_some(),
+                    if sent_range_request {
+                        let range_context = RangedResponseContext {
+                            sent_if_range,
                             expected_etag: etag.as_deref(),
                             expected_last_modified: last_modified.as_deref(),
                             response_etag: response
@@ -448,9 +467,29 @@ impl SegmentedDownload {
                                 .headers()
                                 .get("last-modified")
                                 .and_then(|v| v.to_str().ok()),
-                        },
-                    ) {
-                        break 'retry Err(e);
+                        };
+
+                        if super::resume::should_retry_without_if_range(status, range_context) {
+                            tracing::warn!(
+                                "Segment {} received 200 OK after If-Range with matching validators. Retrying ranged request without If-Range.",
+                                segment_idx
+                            );
+                            allow_if_range = false;
+                            continue 'retry;
+                        }
+
+                        if let Err(e) = validate_ranged_response(
+                            resume_start,
+                            Some(end),
+                            status,
+                            response
+                                .headers()
+                                .get("content-range")
+                                .and_then(|v| v.to_str().ok()),
+                            range_context,
+                        ) {
+                            break 'retry Err(e);
+                        }
                     }
 
                     // Stream data to file
@@ -625,7 +664,12 @@ impl SegmentedDownload {
                 }
                 Ok(Err(e)) => {
                     // Task returned an error
-                    tracing::error!("Segment {} failed: {:?}", idx, e);
+                    // RangeNotSupported is expected for servers that don't support resume
+                    if should_restart_without_ranges(&e) {
+                        tracing::debug!("Segment {}: server doesn't support range requests", idx);
+                    } else {
+                        tracing::error!("Segment {} failed: {:?}", idx, e);
+                    }
                     if e.is_retryable() {
                         any_retryable = true;
                     }

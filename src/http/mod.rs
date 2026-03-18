@@ -173,8 +173,9 @@ impl HttpDownloader {
         headers: &[(String, String)],
         cookies: Option<&[String]>,
         checksum: Option<&ExpectedChecksum>,
-        #[cfg(feature = "recursive-http")]
-        redirect_scope: Option<crate::http::crawl::RedirectScope>,
+        #[cfg(feature = "recursive-http")] redirect_scope: Option<
+            crate::http::crawl::RedirectScope,
+        >,
         cancel_token: CancellationToken,
         progress_callback: F,
     ) -> Result<PathBuf>
@@ -328,10 +329,11 @@ impl HttpDownloader {
 
         let mut allow_resume = existing_size > 0;
         let mut stream_attempt = 0u32;
+        let mut allow_if_range = allow_resume;
 
         loop {
             let resume_from = if allow_resume { existing_size } else { 0 };
-            let if_range = if resume_from > 0 {
+            let if_range = if resume_from > 0 && allow_if_range {
                 etag.as_deref().or(last_modified.as_deref())
             } else {
                 None
@@ -368,6 +370,26 @@ impl HttpDownloader {
             }
 
             if resume_from > 0 {
+                let range_context = resume::RangedResponseContext {
+                    sent_if_range: if_range.is_some(),
+                    expected_etag: etag.as_deref(),
+                    expected_last_modified: last_modified.as_deref(),
+                    response_etag: response.headers().get("etag").and_then(|v| v.to_str().ok()),
+                    response_last_modified: response
+                        .headers()
+                        .get("last-modified")
+                        .and_then(|v| v.to_str().ok()),
+                };
+
+                if resume::should_retry_without_if_range(status, range_context) {
+                    tracing::warn!(
+                        "HTTP resume for {} received 200 OK after If-Range with matching validators. Retrying ranged request without If-Range.",
+                        url
+                    );
+                    allow_if_range = false;
+                    continue;
+                }
+
                 let range_validation = resume::validate_ranged_response(
                     resume_from,
                     None,
@@ -376,16 +398,7 @@ impl HttpDownloader {
                         .headers()
                         .get("content-range")
                         .and_then(|v| v.to_str().ok()),
-                    resume::RangedResponseContext {
-                        sent_if_range: if_range.is_some(),
-                        expected_etag: etag.as_deref(),
-                        expected_last_modified: last_modified.as_deref(),
-                        response_etag: response.headers().get("etag").and_then(|v| v.to_str().ok()),
-                        response_last_modified: response
-                            .headers()
-                            .get("last-modified")
-                            .and_then(|v| v.to_str().ok()),
-                    },
+                    range_context,
                 );
 
                 if let Err(err) = range_validation {
@@ -396,6 +409,7 @@ impl HttpDownloader {
                             err
                         );
                         allow_resume = false;
+                        allow_if_range = false;
                         continue;
                     }
                     return Err(err);
@@ -520,9 +534,7 @@ impl HttpDownloader {
                 }
                 Err(e) => {
                     // Keep .part file for potential resume
-                    if e.is_retryable()
-                        && self.retry_policy.should_retry(stream_attempt, &e)
-                    {
+                    if e.is_retryable() && self.retry_policy.should_retry(stream_attempt, &e) {
                         stream_attempt += 1;
                         let delay = self.retry_policy.delay_for_attempt(stream_attempt - 1);
                         if supports_range {
@@ -730,8 +742,9 @@ impl HttpDownloader {
         headers: &[(String, String)],
         cookies: Option<&[String]>,
         checksum: Option<&ExpectedChecksum>,
-        #[cfg(feature = "recursive-http")]
-        redirect_scope: Option<crate::http::crawl::RedirectScope>,
+        #[cfg(feature = "recursive-http")] redirect_scope: Option<
+            crate::http::crawl::RedirectScope,
+        >,
         max_connections: usize,
         min_segment_size: u64,
         cancel_token: CancellationToken,

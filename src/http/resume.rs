@@ -240,6 +240,31 @@ pub fn validate_ranged_response(
     Ok(())
 }
 
+pub fn should_retry_without_if_range(
+    status: StatusCode,
+    context: RangedResponseContext<'_>,
+) -> bool {
+    if status != StatusCode::OK || !context.sent_if_range {
+        return false;
+    }
+
+    let has_validator = context.expected_etag.is_some() || context.expected_last_modified.is_some();
+    if !has_validator {
+        return false;
+    }
+
+    let etag_matches = match context.expected_etag {
+        Some(expected) => context.response_etag == Some(expected),
+        None => true,
+    };
+    let last_modified_matches = match context.expected_last_modified {
+        Some(expected) => context.response_last_modified == Some(expected),
+        None => true,
+    };
+
+    etag_matches && last_modified_matches
+}
+
 pub fn should_restart_without_ranges(err: &EngineError) -> bool {
     match err {
         EngineError::Protocol {
